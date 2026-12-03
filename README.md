@@ -6,6 +6,31 @@
 
 Windows 用户可在 [GitHub Releases](https://github.com/Saver97/PromptBlocksStudio/releases/latest) 下载便携包，完整解压后运行 `PromptBlocksStudio.exe`。包内 `examples/` 提供可导入的工作区、提示词模板和 ComfyUI 工作流。
 
+## 2026.12.03 · 从积木找到 LoRA
+
+本版收录 **788 个组合块**。在「组合块」按用途、IP 和角色筛选，能找到 Fate、NIKKE、VOCALOID 的分装扮配方，以及通用的画风和上色效果。已有工作区可在「组合块 → 补入新版积木」补入缺少的条目。已有同 ID 或同名同用途的积木会保留。
+
+### 找到对应的 Civitai 版本
+
+1. 看块名末尾的 `[Anima LoRA｜文件名]`，或块内默认关闭的「选角色 LoRA／选画风 LoRA」说明。带有 Civitai 来源的积木可直接从配方说明复制版本链接。
+2. 例如 `28_MikuClassic_3164498` 是本地命名。开头的 `28` 是本库编号，末尾的 `3164498` 是这款的 Civitai **版本 ID**。打开版本查询接口可核对 `modelId` 和 `baseModel`。这个例子的作品 ID 是 `232864`，底模是 `Anima`。[版本查询](https://civitai.com/api/v1/model-versions/3164498) · [对应的模型版本](https://civitai.com/models/232864?modelVersionId=3164498)
+3. 老块的文件名有时没有版本 ID，末尾的数字也可能只是年份或版本号。去 Civitai 搜角色英文名＋装扮或画风名，例如 `Hatsune Miku`、`Monitoring Miku`。筛选模型类型 **LoRA**、底模 **Anima**，进详情页再核对作者、装扮、触发词和版本。一个作品可以同时提供 Illustrious、Pony 和 Anima 文件。[Civitai 模型库](https://civitai.com/models)
+
+### 下载并在 ComfyUI 使用
+
+1. 在目标版本页点 **Download**，选择该版本的 LoRA 主文件（通常为 `.safetensors`）。如网站要求登录，按页面提示登录。Windows 便携包只附提示词和模型信息，权重从作者页面单独下载。
+2. 将文件放到 `ComfyUI/models/loras/`，可以建子目录。回到 ComfyUI 刷新模型列表。下载原名与积木不同也能用，在加载器中选择实际文件即可。
+3. 在 REED Anima 工作流中，将底模的 **MODEL** 输出接到「仅模型 LoRA 加载器」（`LoraLoaderModelOnly`），再把输出接到 KSampler 的 **model**。把块内「📌 LoRA 权重」填入 **strength_model**。例如 28 号为 `1.00`，24 号立体高光为 `-1.00`。如作者要求同时加载文本编码器权重，改用常规 LoRA 加载器并按说明连接 CLIP。
+4. 在积木中加入对应装扮，复制正面、负面提示词到工作流。权重说明保持关闭即可，启用的触发词会跟随正面一起复制。「＋加入」只添加提示词；「新建配方」还会显示测试模型和参数。角色叠加画风时，把第二个 LoRA 加载器串在第一个之后，分别设权重。
+
+### 可选翻译模型下载
+
+便携包可直接用来组装和复制提示词。需要本地翻译时，再按所选引擎下载模型。
+
+[OPUS 中译英](https://huggingface.co/Helsinki-NLP/opus-mt-zh-en/tree/main) · [OPUS 英译中](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh/tree/main) · [混元 HY-MT GGUF](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/tree/main) · [Qwen3 GGUF](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/tree/main) · [llama.cpp Windows 运行程序](https://github.com/ggml-org/llama.cpp/releases)
+
+OPUS 原权重需转换为 CTranslate2 INT8，两个方向分别放入 _internal/models/opus-mt-zh-en-int8/ 和 _internal/models/opus-mt-en-zh-int8/。混元 GGUF 放入 exe 同级 hunyuan/，Qwen3 GGUF 放入 qwen/。解压 llama.cpp 的 Windows CPU 运行程序及随附 DLL 到 hunyuan/llama/，两种 GGUF 引擎可共用。 见下方「离线翻译」的转换说明。
+
 ## 2026.11.25 更新
 
 - **自定义词条管理**：左侧自定义词条支持直接编辑与删除（改原文时自动同步收藏，均支持撤销）。
@@ -26,7 +51,7 @@ Windows 用户可在 [GitHub Releases](https://github.com/Saver97/PromptBlocksSt
 - **整组配方**：从词库配方中选一整组加入当前块；保留原有权重，加入后可逐词编辑。
 - **方案与组合**：保存多套完整方案，将常用内容存为组合；支持 JSON 备份与导入。初次运行时有一个空白方案。内置角色模板出现在组合列表中，可按需添加到方案。
 - **Agent 模板导入**：复制固定格式模板给其他 Agent，粘贴其 JSON 输出后预览并导入为新方案；标签、自然语言、角色和参数按字段分开，全程本地解析。
-- **角色占位符**：从按作品分组的常用角色中选取预设，或在角色定义中手动设置 `A`、`B`，自然语言使用 `{{A}}`、`{{B}}`；复制时展开角色姓名和可选身份、外貌介绍。
+- **角色占位符**：从本方案角色块填入角色定义，或手动设置 `A`、`B`，自然语言使用 `{{A}}`、`{{B}}`；复制时展开角色姓名和可选身份、外貌介绍。
 - **翻译与润色**：中英文对照、角色指代提醒、替换标记、返回结果预览及停止请求。结果未通过检查时也能查看返回内容，自行决定是否采用。
 - **方案种子**：在右侧「配方参数 → 编辑」中每行输入一个种子并保存，点击种子旁的「复制」即可单独复制。
 - **输出检查**：支持 ComfyUI、NAI 和纯文本格式；相同文本与权重去重，权重冲突及正负重复会提示。
@@ -68,6 +93,8 @@ py -3.10 -m venv .venv
 
 ### 自然语言里的角色占位符
 
+在左侧「组合块」选「角色」，再选「原神」或「崩坏3」，即可按版本查找角色。展开「未还原」可以查看该版本跳过的造型和原因。将角色块加入方案后，可在「角色定义」中关联 A、B。黑希和白希支持分别关联，输出姓名分别为 Veliona 和 Seele Vollerei。
+
 在「角色定义」里给每位角色分配代号，例如选择丰川祥子作为 `A`、长崎素世作为 `B`。在自然语言块里点输入框上方的角色按钮，即可插入 `{{A}}` 或 `{{B}}`。同一个代号可以反复使用，适合描述站位、视线、左右手和物品交接。
 
 | 填写位置 | 同一段动作的写法 |
@@ -77,7 +104,7 @@ py -3.10 -m venv .venv
 
 角色定义有两种填法，可以在同一个方案里混用：
 
-- **从常用角色填入**：选内置角色，填入英文姓名、身份标签和校对过的外貌。身份标签会加进标签串，外貌单独输出一行「姓名: 外貌」。
+- **手动填写**：填写英文姓名、身份标签和外貌。身份标签会加进标签串，外貌单独输出一行「姓名: 外貌」。
 - **从本方案角色块填入**：选当前方案里的一个「角色」标签块（例如雷电将军）。这个块的词会整理成单独一段「Raiden Shogun: raiden shogun, genshin impact, ……」输出，保留权重，不再混进上面的标签串，也不另加身份标签和外貌介绍。关联期间身份标签与外貌锁定，改外貌直接编辑那个角色块；被关联的块标题会显示「已作为角色 A」。选「不关联」即可恢复手动填写。
 
 用内置翻译，或自行填写英文。中英文最好保留相同的角色代号和出现次数；译文把重复出现的人物写成 she / her 时，最终文本会显示黄色提示并写明各代号的中英文次数，但不会拦截复制，请确认指代没有搞错。复制最终提示词时，工具会把动作里的代号展开为已定义的角色名，例如 `Togawa Sakiko stands by the window and hands a letter to Nagasaki Soyo.` 开启自动角色介绍后，正面输出还会加入已填写的外貌介绍。之后想让另一位角色递信，只需更换 `A` 的定义，并同步替换组装区中对应的角色组合，动作句可以继续使用。
@@ -194,7 +221,7 @@ models/opus-mt-zh-en-int8/
   target.spm
 ```
 
-请保留原模型说明和许可，并注明 INT8 转换。仅下载 Hugging Face 原始权重后改名不等于完成转换。源码运行时该目录位于项目根目录；打包后由 PyInstaller 放在 `_internal/models/opus-mt-zh-en-int8/`。没有模型时仍可使用词库及 API 功能。
+请保留原模型说明和许可，并注明 INT8 转换。仅下载 Hugging Face 原始权重后改名不等于完成转换。源码运行时该目录位于项目根目录；便携版请手动放在 `_internal/models/opus-mt-zh-en-int8/`。没有模型时仍可使用词库及 API 功能。
 
 ### 可选：混元 HY-MT1.5 中译英（自然语言块）
 

@@ -9,7 +9,8 @@ const run = code => vm.runInContext(code, context);
 context.starter = JSON.parse(fs.readFileSync(path.join(root, 'ui/starter-workspace.json'), 'utf8'));
 run('Blocks.validate(starter)');
 assert.equal(context.starter.schemes.length, 1);
-assert.deepEqual(context.starter.templates, []);
+assert.equal(context.starter.templates.length, 788);
+assert.equal(new Set(context.starter.templates.map(t=>t.id)).size,788);
 assert.deepEqual(context.starter.favorites, []);
 assert.deepEqual(context.starter.schemes[0].characters, []);
 assert.equal(run('Blocks.assemble(starter.schemes[0]).positive'), '');
@@ -56,5 +57,5 @@ const snapshot = JSON.parse(fs.readFileSync(path.join(root, 'examples/工作区_
 context.shared = snapshot;
 run('Blocks.validate(shared)');
 assert.equal(snapshot.schemes.length, 43);
-assert.equal(snapshot.templates.length, 110);
+assert.deepEqual(snapshot.templates.map(t=>t.id),context.starter.templates.map(t=>t.id));
 console.log('PASS: clean defaults, dictionary, weights, dedup, independent schemes, custom tokens, role expansion and stale translation validation');

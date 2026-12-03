@@ -25,6 +25,9 @@ dist-*/
 artifacts/
 models/
 hunyuan/
+qwen/
+*.gguf
+*.safetensors
 model-source/
 runtime-wheels/
 pip-*/

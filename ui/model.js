@@ -93,35 +93,23 @@ const Blocks = (() => {
       {"label":"爱丽丝","name":"Alice Zuberg","features":[["long golden hair","金色长发"],["blue eyes","蓝瞳"],["white headband","白色发带"]]},
     ]},
   ];
+  if (typeof CharacterEditions !== 'undefined') franchiseGroups.push(...CharacterEditions.additions);
   const characterPresets = [
-    {label:'示例角色 Alice',group:'通用示例',shortName:'Alice',name:'Alice',identityTags:'',gender:'female',sourceDescription:'成年女性，黑色短发、棕色眼睛',description:'an adult woman with short black hair and brown eyes'},
-    {label:'示例角色 Betty',group:'通用示例',shortName:'Betty',name:'Betty',identityTags:'',gender:'female',sourceDescription:'成年女性，棕色长发、蓝色眼睛',description:'an adult woman with long brown hair and blue eyes'},
     {label:'丰川祥子',shortName:'Sakiko',group:'Ave Mujica',name:'Togawa Sakiko',identityTags:'togawa sakiko, bang dream!',gender:'female',sourceDescription:'浅蓝色长发、金色眼睛、黑色发带',description:'long light blue hair, golden eyes, and black hair ribbons'},
     {label:'长崎素世',shortName:'Soyo',group:'MyGO!!!!!',name:'Nagasaki Soyo',identityTags:'nagasaki soyo, bang dream!',gender:'female',sourceDescription:'浅棕色波浪长发、浅蓝色眼睛',description:'long light brown wavy hair and light blue eyes'},
     {label:'若叶睦',shortName:'Mutsumi',group:'Ave Mujica',name:'Wakaba Mutsumi',identityTags:'wakaba mutsumi, bang dream!',gender:'female',sourceDescription:'浅薄荷绿长发、浅金色眼睛',description:'long pale mint green hair and pale gold eyes'},
     {label:'八幡海玲',shortName:'Umiri',group:'Ave Mujica',name:'Yahata Umiri',identityTags:'yahata umiri, bang dream!',gender:'female',sourceDescription:'深灰色头发、紫色发梢、蓝色眼睛',description:'dark grey hair with violet tips and blue eyes'}
   ];
   function addPreset(c, group, identity, shortName) {
-    const preset = {label:c.label, name:c.name, group, gender:'female',
+    const preset = {label:c.label, name:c.outputName || c.name, group, gender:'female',
       identityTags:identity.map(([text])=>text).join(', '),
       sourceDescription:c.features.map(([,zh])=>zh).join('、'),
       description:c.features.map(([en])=>en).join(', ')};
     if (c.review) preset.review = c.review;
     if(shortName)preset.shortName=shortName;
     characterPresets.push(preset);
-    return {label:c.label, entries:[...identity,...c.features]};
+    return {label:c.label, previousLabel:c.previousLabel, entries:[...identity,...c.features], negative:c.negative || []};
   }
-  const originalBandFeatures = [
-    ['丰川祥子', [['long light blue hair','浅蓝色长发'],['golden eyes','金色眼睛'],['black hair ribbons','黑色发带']]],
-    ['长崎素世', [['long light brown wavy hair','浅棕色波浪长发'],['light blue eyes','浅蓝色眼睛']]],
-    ['若叶睦', [['long pale mint green hair','浅薄荷绿长发'],['pale gold eyes','浅金色眼睛']]],
-    ['八幡海玲', [['dark grey hair','深灰色头发'],['violet hair tips','紫色发梢'],['blue eyes','蓝色眼睛']]]
-  ];
-  const originalBandTemplates = originalBandFeatures.map(([label, features]) => {
-    const preset = characterPresets.find(p => p.label === label);
-    return {label, entries: [[preset.name.toLowerCase(), label], ['bang dream!', 'BanG Dream!'],
-      [preset.group.toLowerCase(), preset.group], ...features]};
-  });
   const bandTemplates = newBandCharacters.map(c=>{
     const group=c.band==='mygo!!!!!'?'MyGO!!!!!':'Ave Mujica';
     return addPreset(c,group,[[c.name.toLowerCase(),c.label],['bang dream!','BanG Dream!'],[c.band,group]],c.name.split(' ')[1]);
@@ -130,26 +118,76 @@ const Blocks = (() => {
   for(const {group,tag,members,migration:groupMigration} of franchiseGroups){
     for(const c of members){
       const identity=[[c.name.toLowerCase(),c.label],[tag,group]];
-      if(c.form)identity.push([c.form,c.label.split(' · ')[1]]);
+      if(c.form)identity.push([c.form,c.label.split(' · ').at(-1)]);
+      if(c.forms)identity.push(...c.forms);
       const migration=c.migration || groupMigration || 'franchisePresets20261119';
       if(!franchiseTemplateBatches.has(migration))franchiseTemplateBatches.set(migration,[]);
       franchiseTemplateBatches.get(migration).push(addPreset(c,group,identity));
     }
   }
+  if (typeof CharacterAtlas !== 'undefined') CharacterAtlas.register(characterPresets,franchiseTemplateBatches);
+  function presetTokens(entries) {
+    return entries.map(([text,label,weight=1])=>({text,label,enabled:true,weight}));
+  }
+  function applyPortraitRevisions(state) {
+    const revisions = typeof CharacterEditions !== 'undefined' && CharacterEditions.revisions;
+    if (!revisions?.length) return;
+    const batchOf = revision => revision.batch || 'reviewedPortraits20261125';
+    const pending = revisions.filter(revision => !state.migrations?.[batchOf(revision)]);
+    if (!pending.length) return;
+    for (const revision of pending) {
+      if (!state.migrations?.[revision.migration]) continue;
+      const stock = state.templates.find(t => t.role === '角色' && t.name === revision.name &&
+        t.weight === 1 && t.negative.length === 0 && t.positive.length === revision.entries.length &&
+        Object.keys(t).every(k => ['id','name','role','weight','negative','positive'].includes(k)) &&
+        t.positive.every((token,i) => token.enabled === true && token.weight === 1 &&
+          token.text === revision.entries[i][0] && token.label === revision.entries[i][1] &&
+          Object.keys(token).every(k => ['text','label','enabled','weight'].includes(k))));
+      if (!stock) continue;
+      const next = franchiseTemplateBatches.get(revision.migration)?.[0];
+      if (!next) {
+        state.templates.splice(state.templates.indexOf(stock),1);
+      } else if (!state.templates.some(t => t !== stock && t.role === '角色' && t.name === next.label)) {
+        stock.name = next.label;
+        stock.positive = presetTokens(next.entries);
+        stock.negative = presetTokens(next.negative || []);
+      }
+    }
+    state.migrations = {...state.migrations};
+    for (const revision of pending) state.migrations[batchOf(revision)] = true;
+  }
   function installPresets(state, migration, templates) {
     if(state.migrations?.[migration])return;
-    for(const {label,entries} of templates){
+    for(const {label,entries,negative = []} of templates){
       if(state.templates.some(t=>t.role==='角色'&&t.name===label))continue;
-      state.templates.push({id:id(),name:label,role:'角色',weight:1,negative:[],
-        positive:entries.map(([text,label])=>({text,label,enabled:true,weight:1}))});
+      state.templates.push({id:id(),name:label,role:'角色',weight:1,
+        negative:presetTokens(negative),positive:presetTokens(entries)});
     }
     state.migrations={...state.migrations,[migration]:true};
   }
   function installBandTemplates(state){
     installPresets(state,'bandPresets20261119',bandTemplates);
   }
+  function migrateCrossoverLabels(state) {
+    if (state.migrations?.crossoverLabels20261127) return;
+    for (const batch of franchiseTemplateBatches.values()) {
+      for (const {label,previousLabel,entries} of batch) {
+        if (!previousLabel || state.templates.some(t=>t.role==='角色' && t.name===label)) continue;
+        const old=state.templates.find(t=>t.role==='角色' && t.name===previousLabel && t.weight===1 &&
+          !t.negative.length && t.positive.length===entries.length &&
+          Object.keys(t).every(k=>['id','name','role','weight','positive','negative'].includes(k)) &&
+          t.positive.every((v,i)=>v.enabled && v.weight===1 && v.text===entries[i][0] &&
+            v.label===(i===0 ? previousLabel : entries[i][1])));
+        if (old) {
+          old.name=label;
+          old.positive[0].label=label;
+        }
+      }
+    }
+    state.migrations={...state.migrations,crossoverLabels20261127:true};
+  }
   function installCharacterTemplates(state){
-    installPresets(state,'originalBandCharacterTemplates',originalBandTemplates);
+    migrateCrossoverLabels(state);
     // Keep the original template ID when upgrading an unmodified blindfold preset.
     if (state.migrations?.franchisePresets20261122 && !state.migrations.jingliuVariants20261122) {
       const variants = franchiseTemplateBatches.get('jingliuVariants20261122');
@@ -163,7 +201,21 @@ const Blocks = (() => {
       }
     }
     installBandTemplates(state);
+    applyPortraitRevisions(state);
     for(const [key,templates] of franchiseTemplateBatches)installPresets(state,key,templates);
+    const seeleKey='characterEdition20261125/崩坏3/希儿';
+    if (state.migrations?.[seeleKey] && !state.migrations.seelePersonaLabels) {
+      const canonical=franchiseTemplateBatches.get(seeleKey)?.[0];
+      const existing=state.templates.find(t=>t.role==='角色' && t.name==='希儿');
+      if(canonical && existing && !state.templates.some(t=>t.name===canonical.label) &&
+         existing.positive.length===canonical.entries.length && existing.negative.length===0 &&
+         existing.positive.every((t,i)=>t.text===canonical.entries[i][0])){
+        existing.name=canonical.label;
+        if(existing.positive[0].label==='希儿')existing.positive[0].label=canonical.label;
+      }
+      state.migrations.seelePersonaLabels=true;
+    }
+    if (typeof CharacterAtlas !== 'undefined') CharacterAtlas.install(state,id);
   }
   function upgradeCharacters(list) {
     // Upgrade only untouched built-in identities; preserve custom names and appearance.
@@ -217,7 +269,19 @@ const Blocks = (() => {
     function content(b){tokens(b.positive);tokens(b.negative);if(!roles.includes(b.role))throw Error('未知内容块类型');if(b.kind!==undefined&&!['tags','prose'].includes(b.kind))throw Error('未知内容格式');for(const key of ['positiveText','negativeText','positiveSource','negativeSource','positiveTranslatedFrom','negativeTranslatedFrom'])if(b[key]!==undefined&&typeof b[key]!=='string')throw Error('自然语言内容格式无效');if(b.kind==='prose'&&(b.positive.length||b.negative.length))throw Error('自然语言块不能混入拆分标签');validateCharacters(b.characters);}
     for(const p of s.schemes){identity(p);if(!Array.isArray(p.blocks))throw Error('方案内容无效');for(const b of p.blocks){identity(b);content(b);if(typeof b.enabled!=='boolean'||typeof b.collapsed!=='boolean'||!Number.isFinite(b.weight)||Math.abs(b.weight)>20)throw Error('块状态或权重无效');}if(p.parameters!=null&&(typeof p.parameters!=='object'||Array.isArray(p.parameters)))throw Error('参数格式无效');}
     for(const p of s.schemes){validateCharacters(p.characters);for(const key of ['autoIntroduce','autoIdentity'])if(p[key]!==undefined&&typeof p[key]!=='boolean')throw Error('角色自动补充开关无效');}
-    for(const t of s.templates){identity(t);content(t);if(t.weight!==undefined&&(!Number.isFinite(t.weight)||Math.abs(t.weight)>20))throw Error('组合块权重无效');}
+    for(const t of s.templates){
+      identity(t);content(t);
+      if(t.weight!==undefined&&(!Number.isFinite(t.weight)||Math.abs(t.weight)>20))throw Error('组合块权重无效');
+      if(t.recipeContext!==undefined){
+        for(const blocks of [t.recipeContext?.before,t.recipeContext?.after]){
+          if(!Array.isArray(blocks))throw Error('配方附带块格式无效');
+          for(const b of blocks){
+            if(!b||typeof b.name!=='string'||!b.name.trim())throw Error('配方附带块缺少名称');
+            content(b);
+          }
+        }
+      }
+    }
     if(!s.schemes.some(p=>p.id===s.activeSchemeId)||s.favorites.some(f=>typeof f!=='string'))throw Error('当前方案或收藏无效');
     for (const item of [...s.schemes, ...s.templates]) {
       if (item.parameters?.extra_seeds !== undefined) schemeSeeds(item.parameters);

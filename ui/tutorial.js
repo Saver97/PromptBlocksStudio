@@ -9,6 +9,7 @@
     body.scrollTop=0;
   }
   sections.forEach((s,i)=>{const b=document.createElement('button');b.type='button';b.textContent=s.title;b.onclick=()=>show(i);nav.append(b);});
+  document.getElementById('loraHelp').onclick=()=>{show(sections.findIndex(s=>s.title==='查找与加载 LoRA'));dialog.showModal();};
   document.getElementById('tutorialBtn').onclick=()=>{if(!body.innerHTML)show(0);dialog.showModal();};
   document.getElementById('tutorialClose').onclick=()=>dialog.close();
   dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});

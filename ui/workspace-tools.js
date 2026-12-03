@@ -1,7 +1,29 @@
 'use strict';
 const WorkspaceTools=(()=>{
+ function schemeFromTemplate(t){
+  const p=Blocks.scheme(t.name);
+  const context=t.recipeContext || {before:[],after:[]};
+  const makeBlock=b=>Blocks.block(b.name,b.role,b.positive,b.negative);
+  p.blocks=[...context.before.map(makeBlock),Blocks.fromTemplate(t),...context.after.map(makeBlock)];
+  p.parameters=Blocks.copy(t.parameters||{});
+  p.models=Blocks.copy(t.models||{});
+  p.characters=Blocks.copy(t.characters||[]);
+  p.notes=t.recipe||'';
+  return p;
+ }
  function cloneScheme(source,name){const p=Blocks.copy(source);p.id=Blocks.id();p.name=name;const ids=new Map();for(const b of p.blocks){const next=Blocks.id();ids.set(b.id,next);b.id=next;}for(const c of p.characters||[])if(c.blockId)c.blockId=ids.get(c.blockId)||'';delete p.restoredTemplateId;return p;}
- return {cloneScheme};
+ function recoverSavedSchemes(state,builtins){
+  if(state.migrations?.savedSchemes20261117)return 0;
+  const initial=new Set(builtins),restored=new Set(state.schemes.map(p=>p.restoredTemplateId));let count=0;
+  for(const t of state.templates){
+   if(initial.has(t.id)||restored.has(t.id)||t.role!=='完整组合'||(!t.parameters&&!t.models))continue;
+   const p=schemeFromTemplate(t);p.restoredTemplateId=t.id;
+   const original=p.name;let n=1;while(state.schemes.some(x=>x.name===p.name))p.name=original+' · 已存方案 '+n++;
+   state.schemes.push(p);count++;
+  }
+  state.migrations={...state.migrations,savedSchemes20261117:true};return count;
+ }
+ return {cloneScheme,recoverSavedSchemes,schemeFromTemplate};
 })();
 const blockInputDrafts=new Map();
 function blockInput(b){

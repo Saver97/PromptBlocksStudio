@@ -86,9 +86,9 @@ class Api:
             logging.exception('Local English to Chinese translation failed')
             return {'error': '本地英译中失败，请检查离线组件。'}
 
-    def polish(self, text, side='positive', characters=None, request_id=None):
+    def polish(self, text, side='positive', characters=None, request_id=None, engine=None):
         try:
-            return self._translator.requests.run(request_id, self._translator.polish, text, side, characters)
+            return self._translator.requests.run(request_id, self._translator.polish, text, side, characters, engine)
         except RequestCancelled:
             return {'cancelled': True}
         except ReturnedContentError as exc:
@@ -96,7 +96,8 @@ class Api:
         except ValueError as exc:
             return {'error': str(exc)}
         except Exception:
-            return {'error': '中文润色失败，请检查接口设置。原文未修改。'}
+            logging.exception('Polish failed')
+            return {'error': '中文润色失败，请检查接口设置或本地模型组件。原文未修改。'}
 
     def load(self):
         state = None
@@ -111,7 +112,7 @@ class Api:
             state = json.loads((ASSETS / 'ui/starter-workspace.json').read_text(encoding='utf-8'))
         return {'library': json.loads((ASSETS / 'ui/library.json').read_text(encoding='utf-8')),
                 'bundles': json.loads((ASSETS / 'ui/bundles.json').read_text(encoding='utf-8')),
-                'state': state}
+                'builtinTemplateIds': [t['id'] for t in json.loads((ASSETS / 'ui/starter-workspace.json').read_text(encoding='utf-8'))['templates']], 'state': state}
 
     def save(self, state):
         if not isinstance(state, dict) or state.get('version') != 2:
@@ -209,8 +210,9 @@ def main():
             logging.exception('Could not save workspace on close')
         try:
             api._translator.hunyuan.stop()
+            api._translator.qwen3.stop()
         except Exception:
-            logging.exception('Could not stop Hunyuan translator')
+            logging.exception('Could not stop local translators')
         allow_close = True
         window.destroy()
 

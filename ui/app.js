@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id),copy=Blocks.copy;
 let state,library=[],native=false,selectedId=null,targetSide='positive',libraryView='words',favoritesOnly=false,shown=100;
 let builtinLibrary=[], indexedCustomWords;
 let history=[],future=[],saveTimer,saveChain=Promise.resolve(),toastTimer,modalAction;
+let savedSchemes=new Map();
 let blockDrag = null;
 let chromeTheme='',chromeUpdate=Promise.resolve();
 function syncWindowTheme(theme){
@@ -13,11 +14,114 @@ function syncWindowTheme(theme){
 }
 const scheme=()=>state.schemes.find(s=>s.id===state.activeSchemeId);
 const selected=()=>scheme().blocks.find(b=>b.id===selectedId);
+function syncSavedSchemes(all=false){
+ if(all)savedSchemes.clear();
+ const ids=new Set(state.schemes.map(s=>s.id));
+ for(const id of savedSchemes.keys())if(!ids.has(id))savedSchemes.delete(id);
+ for(const s of state.schemes)if(all||!savedSchemes.has(s.id))savedSchemes.set(s.id,copy(s));
+}
+function isSchemeDirty(id=state?.activeSchemeId){
+ if(!state||!id)return false;
+ const cur=state.schemes.find(s=>s.id===id),orig=savedSchemes.get(id);
+ if(!cur||!orig)return false;
+ return JSON.stringify(cur)!==JSON.stringify(orig);
+}
+function buildPersistSnapshot(){
+ const snapshot=copy(state);
+ const id=snapshot.activeSchemeId,orig=savedSchemes.get(id);
+ if(orig&&isSchemeDirty(id)){
+  const idx=snapshot.schemes.findIndex(s=>s.id===id);
+  if(idx>=0)snapshot.schemes[idx]=copy(orig);
+ }
+ return snapshot;
+}
+function restoreSavedScheme(id=state.activeSchemeId){
+ const orig=savedSchemes.get(id);
+ if(!orig)return;
+ const idx=state.schemes.findIndex(s=>s.id===id);
+ if(idx>=0)state.schemes[idx]=copy(orig);
+}
+function updateDirtyUI(){
+ const dirty=isSchemeDirty();
+ const saveBtn=$('saveScheme'),revertBtn=$('revertScheme'),status=$('saveStatus');
+ if(saveBtn){saveBtn.disabled=!dirty;saveBtn.classList.toggle('primary',dirty);saveBtn.textContent=dirty?'保存方案 *':'保存方案';}
+ if(revertBtn)revertBtn.hidden=!dirty;
+ if(status){
+  status.classList.toggle('dirty',dirty);
+  if(dirty)status.textContent='当前方案未保存（原方案不变）';
+ }
+}
+function openSaveSchemeDialog(onSaved){
+ const cur=scheme();
+ if(!cur)return;
+ let mode,nameInput,nameWrap;
+ modal('保存方案修改',body=>{
+  body.append(el('p','',`当前方案“${cur.name}”有未保存的修改。为避免误改原有模板，请选择保存方式：`));
+  mode=selectField(body,'保存方式',[['saveAs','另存为新方案（推荐，原方案保持不变）'],['overwrite',`覆盖原方案“${cur.name}”`]],'saveAs');
+  nameInput=field(body,'新方案名称',cur.name+' · 副本');
+  nameWrap=nameInput.parentElement;
+  mode.onchange=()=>{nameWrap.hidden=mode.value!=='saveAs';if(!nameWrap.hidden){nameInput.focus();nameInput.select();}};
+ },()=>{
+  const oldId=cur.id,oldName=cur.name;
+  if(mode.value==='saveAs'){
+   const nextName=nameInput.value.trim();
+   if(!nextName)throw Error('请填写新方案名称');
+   commit(()=>{
+    const cloned=WorkspaceTools.cloneScheme(scheme(),nextName);
+    restoreSavedScheme(oldId);
+    state.schemes.push(cloned);
+    state.activeSchemeId=cloned.id;
+    savedSchemes.set(cloned.id,copy(cloned));
+   });
+   toast(`已另存为「${nextName}」，原方案「${oldName}」保持不变`);
+  }else{
+   savedSchemes.set(oldId,copy(scheme()));
+   render();save();
+   toast(`已覆盖保存方案「${oldName}」`);
+  }
+  onSaved?.();
+ },'确认保存');
+}
+function guardUnsavedScheme(action){
+ if(!isSchemeDirty()){action();return;}
+ const cur=scheme();
+ let mode,nameInput,nameWrap;
+ modal('当前方案有未保存的修改',body=>{
+  body.append(el('p','',`方案“${cur.name}”有未保存的修改。切换前希望如何处理？`));
+  mode=selectField(body,'处理方式',[
+   ['discard','放弃修改并切换（原方案保持不变）'],
+   ['saveAs','另存为新方案再切换（原方案保持不变）'],
+   ['overwrite',`覆盖原方案“${cur.name}”并切换`]
+  ],'discard');
+  nameInput=field(body,'新方案名称',cur.name+' · 副本');
+  nameWrap=nameInput.parentElement;
+  nameWrap.hidden=true;
+  mode.onchange=()=>{nameWrap.hidden=mode.value!=='saveAs';if(!nameWrap.hidden){nameInput.focus();nameInput.select();}};
+ },()=>{
+  const oldId=cur.id,oldName=cur.name;
+  if(mode.value==='saveAs'){
+   const nextName=nameInput.value.trim();
+   if(!nextName)throw Error('请填写新方案名称');
+   const cloned=WorkspaceTools.cloneScheme(scheme(),nextName);
+   restoreSavedScheme(oldId);
+   state.schemes.push(cloned);
+   savedSchemes.set(cloned.id,copy(cloned));
+   toast(`已另存为「${nextName}」，原方案保持不变`);
+  }else if(mode.value==='overwrite'){
+   savedSchemes.set(oldId,copy(scheme()));
+   toast(`已覆盖保存「${oldName}」`);
+  }else{
+   restoreSavedScheme(oldId);
+   toast(`已放弃修改，原方案「${oldName}」保持不变`);
+  }
+  action();
+ },'继续');
+}
 function el(tag,cls='',text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;}
 function btn(text,label,action,cls=''){const e=el('button',cls,text);e.type='button';e.title=label;e.setAttribute('aria-label',label);e.onclick=action;return e;}
 function toast(text){$('toast').textContent=text;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),3000);}
-function save(){clearTimeout(saveTimer);$('saveStatus').textContent='正在保存…';saveTimer=setTimeout(()=>{const snapshot=copy(state);saveChain=saveChain.catch(()=>{}).then(async()=>{if(native)await window.pywebview.api.save(snapshot);else localStorage.setItem('prompt-blocks-workspace-v2',JSON.stringify(snapshot));$('saveStatus').textContent='已保存到本机';}).catch(e=>{$('saveStatus').textContent='保存失败';toast(e.message);});},180);}
-function commit(fn,options){const before=copy(state);try{fn();Blocks.validate(state);}catch(e){state=before;toast(e.message);throw e;}history.push(before);if(history.length>60)history.shift();future=[];if(options?.scope==='block'&&options.blockId&&renderBlock(options.blockId)){$('undo').disabled=!history.length;$('redo').disabled=!future.length;renderLibrary();renderOutput();renderFoldButton();}else{render();}save();}
+function save(){clearTimeout(saveTimer);const dirty=isSchemeDirty();$('saveStatus').textContent=dirty?'当前方案未保存（原方案不变）':'正在保存…';saveTimer=setTimeout(()=>{const snapshot=buildPersistSnapshot();saveChain=saveChain.catch(()=>{}).then(async()=>{if(native)await window.pywebview.api.save(snapshot);else localStorage.setItem('prompt-blocks-workspace-v2',JSON.stringify(snapshot));$('saveStatus').textContent=isSchemeDirty()?'当前方案未保存（原方案不变）':'已保存到本机';$('saveStatus').classList.toggle('dirty',isSchemeDirty());}).catch(e=>{$('saveStatus').textContent='保存失败';toast(e.message);});},180);}
+function commit(fn,options){const before=copy(state),prevIds=new Set(state.schemes.map(s=>s.id));try{fn();Blocks.validate(state);}catch(e){state=before;toast(e.message);throw e;}for(const s of state.schemes)if(!prevIds.has(s.id))savedSchemes.set(s.id,copy(s));const curIds=new Set(state.schemes.map(s=>s.id));for(const id of savedSchemes.keys())if(!curIds.has(id))savedSchemes.delete(id);history.push(before);if(history.length>60)history.shift();future=[];if(options?.scope==='block'&&options.blockId&&renderBlock(options.blockId)){$('undo').disabled=!history.length;$('redo').disabled=!future.length;renderLibrary();renderOutput();renderFoldButton();updateDirtyUI();}else{render();}save();}
 function undo(){if(!history.length)return;future.push(copy(state));state=history.pop();render();save();}
 function redo(){if(!future.length)return;history.push(copy(state));state=future.pop();render();save();}
 window.exportState=()=>state;
@@ -33,8 +137,9 @@ function render(){
  const theme=state.theme||'forest';document.documentElement.dataset.theme=theme;$('themeSelect').value=theme;
  syncWindowTheme(theme);
  if(!scheme().blocks.some(b=>b.id===selectedId))selectedId=scheme().blocks[0]?.id||null;
- $('schemeSelect').replaceChildren(...state.schemes.map(p=>new Option(p.name,p.id)));$('schemeSelect').value=state.activeSchemeId;
+ $('schemeSelect').replaceChildren(...state.schemes.map(p=>new Option((p.id===state.activeSchemeId&&isSchemeDirty(p.id)?'● ':'')+p.name,p.id)));$('schemeSelect').value=state.activeSchemeId;
  $('schemeCount').textContent=state.schemes.length+' 个方案';$('deleteScheme').disabled=state.schemes.length<=1;
+ updateDirtyUI();
  $('undo').disabled=!history.length;$('redo').disabled=!future.length;$('format').value=state.format;
  $('templateCount').textContent=state.templates.length;$('blockCount').textContent=scheme().blocks.length;
  $('targetName').textContent=selected()?'加入：'+selected().name:'先新建或选择一个块';
@@ -146,16 +251,31 @@ function renderLibrary(){
  }else{
   const matches=TemplateFilters.list(state.templates,q);
   $('resultCount').textContent=matches.length+' 个组合块';$('more').hidden=true;
-  for(const {t,purpose,ips} of matches){const row=el('div','template');row.dataset.role=t.role;row.append(el('h3','',t.name),el('small','muted',[purpose,...ips].join(' · ')),el('p','',`${t.kind==='prose'?'自然语言 · '+t.role:t.role+' · 正 '+t.positive.length+' / 负 '+t.negative.length}${t.kind!=='prose'&&t.weight&&t.weight!==1?' · 整块 ×'+t.weight:''}`));
+  for(const [index,entry] of matches.entries()){
+   const {t,purpose,ips,section,character}=entry, prev=matches[index-1], next=matches[index+1];
+   if(section && section!==prev?.section)frag.append(el('h3','template-version-heading',section));
+   if(character && (character!==prev?.character || section!==prev?.section) && character===next?.character && section===next?.section){
+    frag.append(el('h4','template-version-heading',character));
+   }
+   const labels=[purpose,...ips,...entry.groups.map(CharacterEditions.display)];
+   const row=el('div','template');row.dataset.role=t.role;row.append(el('h3','',t.name),el('small','muted',labels.join(' · ')),el('p','',`${t.kind==='prose'?'自然语言 · '+t.role:t.role+' · 正 '+t.positive.length+' / 负 '+t.negative.length}${t.kind!=='prose'&&t.weight&&t.weight!==1?' · 整块 ×'+t.weight:''}`));
    const reviewed = Blocks.characterPresets.find(p => p.review && p.label === t.name);
    if (reviewed && t.positive.filter(v=>v.enabled !== false).map(v=>v.text).join(', ') === reviewed.identityTags + ', ' + reviewed.description) row.append(el('small','warning',reviewed.review));
    const actions=el('div','actions');const replace=btn('替换选中','用 '+t.name+' 替换选中块',()=>useTemplate(t,true));replace.disabled=!selected();
    if(t.kind!=='prose'){const append=btn('加入当前块','并入当前块 '+t.name,()=>appendTemplate(t));append.disabled=!selected()||selected().kind==='prose';actions.append(append);}
    actions.append(btn('＋ 加入','加入组合 '+t.name,()=>useTemplate(t,false)),replace,btn('分类','设置组合分类 '+t.name,()=>TemplateFilters.edit(t)),btn('编辑','编辑组合 '+t.name,()=>editTemplate(t)),btn('×','删除组合 '+t.name,()=>modal('删除组合',b=>b.append(el('p','',`删除“${t.name}”？已经放入各方案的副本会保留。`)),()=>commit(()=>{state.templates=state.templates.filter(x=>x.id!==t.id);}), '删除')));
-   if(t.parameters&&Object.keys(t.parameters).length)actions.append(btn('新建配方','以 '+t.name+' 新建配方',()=>commit(()=>{const p=Blocks.scheme(t.name);p.blocks=[Blocks.fromTemplate(t)];p.parameters=copy(t.parameters);p.models=copy(t.models||{});p.characters=copy(t.characters||[]);p.notes=t.recipe||'';state.schemes.push(p);state.activeSchemeId=p.id;})));
+   if(t.parameters&&Object.keys(t.parameters).length)actions.append(btn('新建配方','以 '+t.name+' 新建配方',()=>commit(()=>{const p=WorkspaceTools.schemeFromTemplate(t);state.schemes.push(p);state.activeSchemeId=p.id;})));
    row.append(actions);frag.append(row);
   }
-  if(!matches.length)frag.append(el('div','empty','还没有匹配组合。可把当前块存为组合，或粘贴提示词导入。'));
+  const ip=$('templateIP').value, version=$('templateVersion').value, purpose=$('templatePurpose').value;
+  const skips=CharacterEditions.skipped.filter(r=>r.ip===ip && (!purpose || purpose==='角色') &&
+    (!version || TemplateFilters.groupNames(ip,r.name).includes(version)) && (!q || norm([r.name,r.note,...TemplateFilters.groupNames(ip,r.name)].join(' ')).includes(q)));
+  if(skips.length){
+    const summary=el('details','template');summary.append(el('summary','','未还原 · '+skips.length+' 项'));
+    for(const item of skips)summary.append(el('p','',TemplateFilters.groupNames(ip,item.name).map(CharacterEditions.display).join(' / ')+' '+item.name+' · '+item.note));
+    frag.append(summary);
+  }
+  if(!matches.length && !skips.length)frag.append(el('div','empty','还没有匹配组合。可把当前块存为组合，或粘贴提示词导入。'));
  }
  $('results').replaceChildren(frag);
 }
@@ -264,6 +384,33 @@ function adjustTokenWeight(b,side,i,delta){
  if(next===t.weight)return;
  commit(()=>{t.weight=next;},{scope:'block',blockId:b.id});
 }
+// 块内批量删除：进入勾选模式后，单击词条只做勾选；“删除所选”一次提交，可撤销。
+const bulkPick=new Map();// 块 id -> 已勾选的词条对象
+function bulkSelection(b){
+ const sel=bulkPick.get(b.id);if(!sel)return null;
+ const alive=new Set([...b.positive,...b.negative]);
+ for(const t of sel)if(!alive.has(t))sel.delete(t);// 撤销或外部修改后丢弃失效的勾选
+ return sel;
+}
+function setBulkMode(b,on){if(on)bulkPick.set(b.id,new Set());else bulkPick.delete(b.id);renderBlock(b.id);}
+function bulkDelete(b){
+ const sel=bulkSelection(b);if(!sel?.size)return toast('请先勾选要删除的词条');
+ const n=sel.size;bulkPick.delete(b.id);
+ commit(()=>{b.positive=b.positive.filter(t=>!sel.has(t));b.negative=b.negative.filter(t=>!sel.has(t));},{scope:'block',blockId:b.id});
+ toast(`已删除 ${n} 个词条，可撤销（Ctrl+Z）`);
+}
+function bulkBar(b,sel){
+ const all=[...b.positive,...b.negative],bar=el('div','bulk-bar');
+ const pick=list=>{for(const t of list)sel.add(t);renderBlock(b.id);};
+ const del=btn(`删除所选（${sel.size}）`,'删除所选词条 '+b.name,()=>bulkDelete(b),'bulk-delete');del.disabled=!sel.size;
+ bar.append(el('span','bulk-count',`批量删除 · 已选 ${sel.size} / ${all.length}`),
+  btn('全选','全选词条 '+b.name,()=>pick(all)),
+  btn('选停用','选中已停用的词条 '+b.name,()=>pick(all.filter(t=>!t.enabled))),
+  btn('反选','反选词条 '+b.name,()=>{for(const t of all)sel.has(t)?sel.delete(t):sel.add(t);renderBlock(b.id);}),
+  btn('清空','清空勾选 '+b.name,()=>{sel.clear();renderBlock(b.id);}),
+  del,btn('完成','退出批量删除 '+b.name,()=>setBulkMode(b,false),'primary'));
+ return bar;
+}
 function buildBlockCard(b){
  const card=el('article','block'+(selectedId===b.id?' selected':'')+(!b.enabled?' disabled':''));card.dataset.blockId=b.id;card.dataset.role=b.role;
  card.onclick=e=>{if(e.target.closest('button,input,select,textarea,label'))return;selectBlockQuietly(b.id);};card.addEventListener('focusin',()=>selectBlockQuietly(b.id));
@@ -289,9 +436,26 @@ function buildBlockCard(b){
  actions.append(btn('编辑','编辑块 '+b.name,()=>editBlock(b)),btn('替换','替换块 '+b.name,()=>{selectedId=b.id;libraryView='templates';$('search').value='';render();toast('左侧找到组合后，点“替换选中”');}),btn('存为组合','保存块 '+b.name,()=>saveBlock(b)),btn('复制','复制块 '+b.name,()=>commit(()=>{const next=Blocks.duplicate(b);scheme().blocks.splice(scheme().blocks.indexOf(b)+1,0,next);selectedId=next.id;})),up,down,btn('移除','移除块 '+b.name,()=>commit(()=>{scheme().blocks=scheme().blocks.filter(x=>x.id!==b.id);})));card.append(head,actions);
  if(b.sourceTemplateId&&state.templates.some(t=>t.id===b.sourceTemplateId))actions.append(btn('更新来源组合','更新来源组合 '+b.name,()=>updateSource(b)));
  if(!collapsed&&b.kind==='prose')card.append(proseCardBody(b));
- if(!collapsed&&b.kind!=='prose'){const body=el('div','block-body');for(const side of ['positive','negative']){
+ const bulk=!collapsed&&b.kind!=='prose'?bulkSelection(b):null;
+ if(bulk)card.classList.add('bulk-mode');
+ if(!collapsed&&b.kind!=='prose'){const body=el('div','block-body');if(bulk)body.append(bulkBar(b,bulk));for(const side of ['positive','negative']){
    if(!b[side].length)continue;
    const label=el('div','token-side-label',side==='positive'?'正面':'负面');const list=el('div','token-list'+(side==='negative'?' negative':''));
+   if(bulk){
+    const sideAll=b[side].every(t=>bulk.has(t));
+    label.append(btn(sideAll?'取消本栏':'全选本栏',(sideAll?'取消勾选':'全选')+(side==='positive'?'正面':'负面')+'词条 '+b.name,()=>{for(const t of b[side])sideAll?bulk.delete(t):bulk.add(t);renderBlock(b.id);},'bulk-side'));
+    b[side].forEach(t=>{
+     const picked=bulk.has(t),chip=el('div','token bulk'+(!t.enabled?' off':'')+(picked?' picked':'')),check=el('input');
+     check.type='checkbox';check.checked=picked;check.setAttribute('aria-label',`勾选删除 ${t.label||t.text}`);
+     const toggle=()=>{picked?bulk.delete(t):bulk.add(t);renderBlock(b.id);};
+     check.onchange=toggle;
+     chip.title=t.text+' ｜ 单击勾选 / 取消';
+     chip.addEventListener('click',e=>{if(e.target===check)return;e.preventDefault();e.stopPropagation();selectBlockQuietly(b.id);toggle();});
+     chip.append(check,el('span','edit-token',t.label||t.text));if(t.weight!==1)chip.append(el('span','weight-badge','×'+t.weight));
+     list.append(chip);
+    });
+    body.append(label,list);continue;
+   }
    enableTokenSorting(list, b, side);
    b[side].forEach((t,i)=>{const chip=el('div','token'+(!t.enabled?' off':'')),check=el('input');check.type='checkbox';check.checked=t.enabled;check.setAttribute('aria-label',`启用词 ${b.name} ${side} ${i}`);check.onchange=()=>commit(()=>{t.enabled=check.checked;},{scope:'block',blockId:b.id});
      // 单击整个词条：切换启用；双击或长按：打开编辑面板；悬停 -/+ 或 Alt+滚轮：快捷微调权重。
@@ -334,6 +498,10 @@ function buildBlockCard(b){
  if (b.kind !== 'prose') {
   const translate = btn('翻译词条', '本地英译中 · '+b.name, () => translateBlockLabels(b, translate));
   actions.append(translate);
+  const count=b.positive.length+b.negative.length;
+  const bulkBtn=btn(bulk?'退出批量删除':'批量删除',(bulk?'退出批量删除 ':'批量删除词条 ')+b.name,()=>setBulkMode(b,!bulk),bulk?'active':'');
+  bulkBtn.disabled=!bulk&&(collapsed||!count);if(!bulk&&collapsed&&count)bulkBtn.title='展开块后可批量删除';
+  actions.append(bulkBtn);
  }
  BlockSearch.attach(card,actions,b);
  return card;
@@ -385,7 +553,7 @@ function renderOutput(){
  const p=scheme().parameters||{},m=scheme().models||{},parts=[];
  if(p.width&&p.height)parts.push(`${p.width} × ${p.height}`);if(p.steps!=null)parts.push(p.steps+' 步');if(p.cfg!=null)parts.push('CFG '+p.cfg);if(p.sampler_name)parts.push(p.sampler_name);if(p.scheduler)parts.push(p.scheduler);if(p.denoise!=null)parts.push('denoise '+p.denoise);
  const seeds=Blocks.schemeSeeds(p);
- $('parameters').replaceChildren(...(parts.length||!seeds.length?[el('p','',parts.join(' / ')||'未设置，可在这里记录配方参数。')]:[]),...Object.entries(m).filter(([,v])=>v).map(([k,v])=>el('p','',`${{unet_name:'模型',clip_name:'编码器',vae_name:'VAE'}[k]||k}：${v}`)));
+ $('parameters').replaceChildren(...(parts.length||!seeds.length?[el('p','',parts.join(' / ')||'未设置，可在这里记录配方参数。')]:[]),...Object.entries(m).filter(([,v])=>v).map(([k,v])=>el('p','',`${{unet_name:'模型',clip_name:'编码器',vae_name:'VAE',ckpt_name:'基础模型',clip_layer:'CLIP 输出层',sampling_mode:'采样模式',zsnr:'零终端信噪比',lora_name:'LoRA',strength_model:'LoRA 模型强度',strength_clip:'LoRA 文本编码器强度'}[k]||k}：${v}`)));
  for (const seed of seeds) {
   const row = el('div', 'seed-row');
   row.append(el('span', '', '种子 ' + seed), btn('复制', '复制种子 ' + seed, () => copyPlainText(String(seed))));
@@ -463,10 +631,12 @@ function bind(){
  $('themeSelect').onchange=()=>commit(()=>{state.theme=$('themeSelect').value;});
  $('blocks').ondragover=e=>{if(!blockDrag)return;const rect=$('blocks').getBoundingClientRect();if(e.clientY<rect.top+45)$('blocks').scrollTop-=25;else if(e.clientY>rect.bottom-45)$('blocks').scrollTop+=25;};
  $('modalForm').onsubmit=e=>{if(e.submitter?.value!=='ok')return;e.preventDefault();try{if(modalAction?.()===false)return;$('modal').close();}catch(error){$('modalError').textContent=error.message;}};
- $('schemeSelect').onchange=()=>commit(()=>{state.activeSchemeId=$('schemeSelect').value;});
- $('newScheme').onclick=()=>nameDialog('新建方案','新方案',name=>commit(()=>{const p=Blocks.scheme(name);state.schemes.push(p);state.activeSchemeId=p.id;}));
- $('renameScheme').onclick=()=>nameDialog('重命名方案',scheme().name,name=>commit(()=>{scheme().name=name;}));
- $('duplicateScheme').onclick=()=>nameDialog('另存为方案 · 保留完整分块',scheme().name+' · 副本',name=>{commit(()=>{const p=WorkspaceTools.cloneScheme(scheme(),name);state.schemes.push(p);state.activeSchemeId=p.id;});toast('已另存为新方案，可从顶部下拉框切换');});
+ $('schemeSelect').onchange=()=>{const targetId=$('schemeSelect').value;$('schemeSelect').value=state.activeSchemeId;if(targetId===state.activeSchemeId)return;guardUnsavedScheme(()=>commit(()=>{state.activeSchemeId=targetId;}));};
+ $('saveScheme').onclick=()=>{if(isSchemeDirty())openSaveSchemeDialog();else toast('当前方案已是最新已保存状态');};
+ $('revertScheme').onclick=()=>{if(!isSchemeDirty())return;commit(()=>{restoreSavedScheme();});toast('已还原为上次保存的原方案');};
+ $('newScheme').onclick=()=>guardUnsavedScheme(()=>nameDialog('新建方案','新方案',name=>commit(()=>{const p=Blocks.scheme(name);state.schemes.push(p);state.activeSchemeId=p.id;})));
+ $('renameScheme').onclick=()=>nameDialog('重命名方案',scheme().name,name=>{const id=state.activeSchemeId,wasClean=!isSchemeDirty(id);commit(()=>{scheme().name=name;if(wasClean&&savedSchemes.has(id))savedSchemes.get(id).name=name;});});
+ $('duplicateScheme').onclick=()=>nameDialog('另存为方案 · 保留完整分块',scheme().name+' · 副本',name=>{const oldId=state.activeSchemeId;commit(()=>{const p=WorkspaceTools.cloneScheme(scheme(),name);if(isSchemeDirty(oldId))restoreSavedScheme(oldId);state.schemes.push(p);state.activeSchemeId=p.id;});toast('已另存为新方案，原方案保持不变');});
  $('deleteScheme').onclick=()=>modal('删除方案',body=>body.append(el('p','',`删除“${scheme().name}”？可通过撤销恢复。`)),()=>commit(()=>{if(state.schemes.length<=1)throw Error('至少保留一个方案');state.schemes=state.schemes.filter(p=>p.id!==state.activeSchemeId);state.activeSchemeId=state.schemes[0].id;}),'删除');
  $('addBlock').onclick=()=>{let name,role;modal('新建内容块',body=>{name=field(body,'名称','自由补充');role=selectField(body,'类型',Blocks.roles.map(r=>[r,r]),'自由补充');role.onchange=()=>{name.value=role.value;};},()=>{if(!name.value.trim())throw Error('请填写名称');commit(()=>{const b=Blocks.block(name.value.trim(),role.value);scheme().blocks.push(b);selectedId=b.id;});});};
  $('paste').onclick=pasteIntoBlock;
@@ -475,7 +645,8 @@ function bind(){
  const saveTagScheme=()=>nameDialog('整套存为组合',scheme().name,name=>{const positive=[],negative=[];for(const b of scheme().blocks.filter(b=>b.enabled))for(const side of ['positive','negative'])for(const t of b[side]){if(t.enabled)(side==='positive'?positive:negative).push({...copy(t),weight:Number((t.weight*b.weight).toFixed(6))});}if([...positive,...negative].some(t=>Math.abs(t.weight)>20))throw Error('合并后存在超过 ±20 的词权重，请降低整块倍率，或直接导出当前配方保存完整结构');commit(()=>{state.templates.push({id:Blocks.id(),name,role:'完整组合',positive,negative,parameters:copy(scheme().parameters),models:copy(scheme().models)});});});
  $('importTemplate').onclick=()=>promptDialog('导入组合块',{name:'新组合',role:'自由补充'},p=>commit(()=>{state.templates.push({id:Blocks.id(),...p});}));
  $('libraryTab').onclick=()=>{libraryView='words';renderLibrary();};$('templateTab').onclick=()=>{libraryView='templates';renderLibrary();};
- $('templatePurpose').onchange=$('templateIP').onchange=()=>renderLibrary();
+ $('templatePurpose').onchange=$('templateIP').onchange=()=>{ $('templateVersion').value=''; renderLibrary(); };
+ $('templateVersion').onchange=()=>renderLibrary();
  $('bundleTab').onclick=()=>{libraryView='bundles';shown=100;renderLibrary();};$('bundleSource').onchange=()=>{shown=100;renderLibrary();};
  $('search').oninput=()=>{shown=100;renderLibrary();};$('clearSearch').onclick=()=>{$('search').value='';renderLibrary();};
  $('category').onchange=()=>{shown=100;setGroups();renderLibrary();};$('group').onchange=()=>{shown=100;renderLibrary();};$('more').onclick=()=>{shown+=100;renderLibrary();};
@@ -486,15 +657,33 @@ function bind(){
  $('backup').onclick=()=>exportData(state,'提示词积木工作区.json');
  $('exportScheme').onclick=()=>exportData({...copy(state),schemes:[copy(scheme())]},scheme().name+'.json');
  $('restore').onclick=async()=>{try{if(native){const data=await window.pywebview.api.import_file();if(data)importData(data);}else{const input=el('input');input.type='file';input.accept='.json';input.onchange=async()=>{if(input.files[0])try{importData(JSON.parse(await input.files[0].text()));}catch(e){toast(e.message);}};input.click();}}catch(e){toast(e.message);}};
- $('help').onclick=()=>modal('使用说明',body=>{for(const text of ['① 先选中间的内容块，再从左侧点 ＋ 加词，再点 ✓ 取消。负面词库词条自动进入该块负面栏。','② 每块可以折叠、启停、整块调权重、复制和排序。点击词条可编辑，拖到同栏词条前后可排序，拖到另一个标签块可移动，正负面归属和词条权重会保留。','③ 左侧“组合块”可整体加入，或替换选中块。加入的是副本，编辑不会改变公共组合或其他方案。','④ 在顶部保存多个方案。切换会保留当前内容；复制方案适合对比不同角色、场景或画师串。','⑤ 相同文本与权重会去重，但保留来源；不同权重和正负冲突会提示，不自动覆盖。','⑥ 整块倍率与词条权重相乘。词块只是组织提示词，不代表区域控制或人物绑定。','⑦ 模型、种子等参数在右侧记录。导出当前配方保留块结构；整套存为组合会合并为一个块。','⑧ 支持导入旧版或新版备份，默认合并。导入前建议先导出备份。','⑨ 点“角色定义”给 A、B 配置完整姓名、固定身份标签与外貌，再添加“自然语言”块。中文描述可插入 {{A}}、{{B}}；翻译后自动展开成英文姓名。看书或牵手示例按钮会新建独立方案。','⑩ 中文原文和英文分别保存。改过中文、缺少英文或漏掉角色代号会提示，更新英文后可复制。翻译设置支持本地离线模型和自备接口，也可复制翻译请求给助手。黄色指代提醒不会阻止复制；请核对后使用。','快捷键：Ctrl+K 搜索；Ctrl+Z 撤销；Ctrl+Shift+Z 重做。','词库来源：Physton、老六、n714（MIT）；详情见 README 与第三方许可文件。分块交互思路参考 Infinite Canvas。'])body.append(el('p','',text));},()=>{},'知道了');
- document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();$('search').focus();$('search').select();}if(e.ctrlKey&&e.key.toLowerCase()==='z'&&!$('modal').open&&!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){e.preventDefault();e.shiftKey?redo():undo();}});
+ $('help').onclick=()=>modal('使用说明',body=>{for(const text of ['① 先选中间的内容块，再从左侧点 ＋ 加词，再点 ✓ 取消。负面词库词条自动进入该块负面栏。','② 每块可以折叠、启停、整块调权重、复制和排序。点击词条可编辑，拖到同栏词条前后可排序，拖到另一个标签块可移动，正负面归属和词条权重会保留。','③ 左侧“组合块”可整体加入，或替换选中块。加入的是副本，编辑不会改变公共组合或其他方案。','④ 在顶部保存多个方案。切换会保留当前内容；复制方案适合对比不同角色、场景或画师串。','⑤ 相同文本与权重会去重，但保留来源；不同权重和正负冲突会提示，不自动覆盖。','⑥ 整块倍率与词条权重相乘。词块只是组织提示词，不代表区域控制或人物绑定。','⑦ 模型、种子等参数在右侧记录。导出当前配方保留块结构；整套存为组合会合并为一个块。','⑧ 支持导入旧版或新版备份，默认合并。旧版程序与数据完全独立。','⑨ 点“角色定义”给 A、B 配置完整姓名、固定身份标签与外貌，再添加“自然语言”块。中文描述可插入 {{A}}、{{B}}；翻译后自动展开成英文姓名。看书或牵手示例按钮会新建独立方案。','⑩ 中文原文和英文分别保存。改过中文、缺少英文或漏掉角色代号会提示，更新英文后可复制。翻译设置支持本地离线模型和自备接口，也可复制翻译请求给助手。黄色指代提醒不会阻止复制；请核对后使用。','快捷键：Ctrl+K 搜索；Ctrl+Z 撤销；Ctrl+Shift+Z 重做。','词库来源：Physton/sd-webui-prompt-all-in-one（MIT）。分块交互参考 Infinite Canvas；本程序为本地定制版。'])body.append(el('p','',text));},()=>{},'知道了');
+ document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key.toLowerCase()==='s'){e.preventDefault();if(!$('modal').open){if(isSchemeDirty())openSaveSchemeDialog();else toast('当前方案已是最新已保存状态');}}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();$('search').focus();$('search').select();}if(e.ctrlKey&&e.key.toLowerCase()==='z'&&!$('modal').open&&!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){e.preventDefault();e.shiftKey?redo():undo();}if(e.key==='Escape'&&bulkPick.size&&!$('modal').open&&!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){const ids=[...bulkPick.keys()];bulkPick.clear();ids.forEach(renderBlock);}});
+ window.addEventListener('beforeunload',e=>{if(isSchemeDirty()){e.preventDefault();e.returnValue='';}});
 }
 async function boot(){try{
  if(!window.pywebview?.api)await new Promise(r=>{const t=setTimeout(r,1000);window.addEventListener('pywebviewready',()=>{clearTimeout(t);r();},{once:true});});
  native=!!window.pywebview?.api;const loaded=native?await window.pywebview.api.load():{library:await(await fetch('library.json')).json(),bundles:await(await fetch('bundles.json')).json(),state:JSON.parse(localStorage.getItem('prompt-blocks-workspace-v2')||'null')||await(await fetch('starter-workspace.json')).json()};
  bundleLibrary=loaded.bundles||[];for(const source of new Set(bundleLibrary.map(r=>r.source)))$('bundleSource').append(new Option(source,source));
  builtinLibrary=loaded.library;
- state=Blocks.validate(loaded.state);syncLibrary();Blocks.installCharacterTemplates(state);
- bind();render();window.appReady=true;save();
+ state=Blocks.validate(loaded.state);syncLibrary();Blocks.installCharacterTemplates(state);const builtinIds=loaded.builtinTemplateIds||(await(await fetch('starter-workspace.json')).json()).templates.map(t=>t.id);const recovered=WorkspaceTools.recoverSavedSchemes(state,builtinIds);Blocks.validate(state);syncSavedSchemes(true);
+ bind();render();window.appReady=true;save();if(recovered)toast('已将 '+recovered+' 份已存组合恢复为方案，原组合保留');
  }catch(e){$('saveStatus').textContent='载入失败';$('blocks').replaceChildren(el('div','empty',e.message+'。原文件未改动。'));console.error(e);}}
 boot();
+
+$('releaseBlocks').onclick=async()=>{
+ const button=$('releaseBlocks');
+ button.disabled=true;
+ try {
+  const response=await fetch('starter-workspace.json');
+  if(!response.ok)throw Error('无法读取随附积木库');
+  const catalog=await response.json();
+  const ids=new Set(state.templates.map(t=>t.id));
+  const signature=t=>JSON.stringify([t.role,t.name]);
+  const names=new Set(state.templates.map(signature));
+  const missing=catalog.templates.filter(t=>!ids.has(t.id)&&!names.has(signature(t)));
+  if(missing.length)commit(()=>state.templates.push(...missing));
+  toast(missing.length?'已补入 '+missing.length+' 个组合块':'当前工作区已包含全部新版积木');
+ } catch(error){toast('读取新版积木失败，重新打开程序后再试。');}
+ finally{button.disabled=false;}
+};

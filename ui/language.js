@@ -12,7 +12,7 @@ function mergeCharacters(p,incoming){p.characters??=[];for(const c of incoming||
 function charactersForBlock(b){const used=new Set(Blocks.aliases((b.positiveText||'')+'\n'+(b.negativeText||'')));return copy((scheme().characters||[]).filter(c=>used.has(c.alias)));}
 function renderLanguage(){const chars=scheme().characters||[];$('characterCount').textContent=chars.length;$('characterSummary').textContent=chars.length?chars.map(c=>c.alias+' = '+c.name).join(' · '):'先定义 A、B，再写互动';}
 async function copyTranslationRequest(text){if(!text.trim()){toast('请先填写中文');return;}const request='请把以下中文生图描述翻译为简洁准确的英文。保留所有 {{A}}、{{B}} 这类占位符及其出现次数，明确人物、左右手和位置关系，不增加原文没有的动作、外貌或画风。保留段落，只返回译文，不解释、不加代码围栏。\n\n'+text;try{if(native)await window.pywebview.api.copy(request);else await navigator.clipboard.writeText(request);toast('已复制翻译请求，发送给助手后将英文粘回右栏');}catch(e){toast('复制失败：'+e.message);}}
-function addPolishControls(wrap,controls,pair,label,side,status){
+function addPolishControls(wrap,controls,pair,label,side,status,engineChoice=null){
  const panel=el('div','polish-panel');panel.hidden=true;
  panel.append(el('p','muted','核对修改前后内容。采用后还需翻译英文，保存弹窗后才写入方案。'));
  const comparison=el('div','form-row'),original=field(comparison,label+' · 润色前','','textarea'),candidate=field(comparison,label+' · 中文润色候选','','textarea'),notes=el('div','polish-notes');original.readOnly=true;panel.append(comparison,notes);
@@ -40,9 +40,10 @@ function addPolishControls(wrap,controls,pair,label,side,status){
   if(!native||!window.pywebview.api.polish){status.textContent='中文润色需要新版桌面程序，以及“翻译 / 润色设置”中的文字模型接口。';return;}
   const task=pair.requests.start();if(!task)return;
   const characters=context(),requestContext=JSON.stringify(characters),requestSource=pair.source.value;
-  status.textContent='正在按生图描述整理中文…';
+  const engine=engineChoice&&engineChoice.select.value!=='default'?engineChoice.select.value:null;
+  status.textContent=engine==='local-qwen3'||engine==='local-hunyuan'?'正在用本地 Qwen3-4B 润色…（首次启动约 10 秒）':'正在按生图描述整理中文…';
   try{
-   const result=await window.pywebview.api.polish(requestSource,side,characters,task.id);
+   const result=await window.pywebview.api.polish(requestSource,side,characters,task.id,engine);
    if(!pair.source.isConnected||!pair.requests.accepts(task))return;
    if(result.cancelled){status.textContent='已停止请求。';return;}
    if(result.error)throw Error(result.error);
@@ -97,17 +98,20 @@ async function translateBlockLabels(block, button) {
  } catch (error) { if (button.isConnected) toast(error.message); }
  finally { button.disabled = false; button.textContent = '翻译词条'; }
 }
-// 自然语言“中文 → 英文”可选引擎：按翻译设置，或本地混元 HY-MT（更准、稍慢）。选择记在本机。
-let hunyuanCheck=null;
-function hunyuanReady(){if(!hunyuanCheck)hunyuanCheck=(native&&window.pywebview.api.translation_settings?window.pywebview.api.translation_settings().then(s=>!!(s&&s.hunyuan_available)).catch(()=>false):Promise.resolve(false));return hunyuanCheck;}
+// 自然语言“中文 → 英文”可选引擎：按翻译设置、本地混元 HY-MT、或本地 Qwen3-4B（去拒答）。选择记在本机。
+let localEnginesCheck=null;
+function localEnginesReady(){if(!localEnginesCheck)localEnginesCheck=(native&&window.pywebview.api.translation_settings?window.pywebview.api.translation_settings().then(s=>({hunyuan:!!(s&&s.hunyuan_available),qwen3:!!(s&&s.qwen3_available)})).catch(()=>({hunyuan:false,qwen3:false})):Promise.resolve({hunyuan:false,qwen3:false}));return localEnginesCheck;}
 function proseEngineSelect(label){
  const wrap=el('label','engine-picker'),select=el('select','engine-select');wrap.append(el('span','','引擎'),select);
- select.setAttribute('aria-label','翻译引擎 '+label);select.title='“按翻译设置”使用翻译设置里选的引擎；混元只用电脑处理器，不占显卡，首次使用需启动约 10 秒。';
- const def=new Option('按翻译设置','default'),hy=new Option('混元（本地，更准）','local-hunyuan');select.append(def,hy);
- select.value=localStorage.getItem('pb-prose-engine')||'default';
- select.onchange=()=>{localStorage.setItem('pb-prose-engine',select.value);document.querySelectorAll('.engine-select').forEach(s=>{if(s!==select&&!s.querySelector('option[value=local-hunyuan]').disabled)s.value=select.value;});};
+ select.setAttribute('aria-label','翻译引擎 '+label);select.title='“按翻译设置”使用翻译设置里选的引擎；混元 1.8B 和 Qwen3-4B 均只用电脑处理器，不占显卡显存。';
+ const def=new Option('按翻译设置','default'),hy=new Option('混元 1.8B（本地）','local-hunyuan'),qw=new Option('Qwen3-4B（本地·去拒答）','local-qwen3');select.append(def,hy,qw);
+ select.value=localStorage.getItem('pb-prose-engine')||'local-qwen3';
+ select.onchange=()=>{localStorage.setItem('pb-prose-engine',select.value);document.querySelectorAll('.engine-select').forEach(s=>{if(s!==select){const opt=s.querySelector(`option[value="${select.value}"]`);if(opt&&!opt.disabled)s.value=select.value;}});};
  const install=btn('如何安装？','查看混元翻译的安装方法',()=>hunyuanInstallGuide(),'engine-install');install.hidden=true;wrap.append(install);
- hunyuanReady().then(ok=>{if(ok)return;hy.disabled=true;hy.textContent='混元（未安装）';install.hidden=false;if(select.value==='local-hunyuan')select.value='default';});
+ localEnginesReady().then(r=>{
+  if(!r.hunyuan){hy.disabled=true;hy.textContent='混元 1.8B（未安装）';install.hidden=false;if(select.value==='local-hunyuan')select.value=r.qwen3?'local-qwen3':'default';}
+  if(!r.qwen3){qw.disabled=true;qw.textContent='Qwen3-4B（未安装）';if(select.value==='local-qwen3')select.value=r.hunyuan?'local-hunyuan':'default';}
+ });
  return {wrap,select};
 }
 // 混元未安装时的安装指引：组件不随程序提供，引导用户自行下载并放进 hunyuan 文件夹，放好后可直接重新检测。
@@ -127,7 +131,7 @@ function hunyuanInstallGuide(){
   if(!api||!api.hunyuan_status){status.textContent='网页预览无法检测，请在桌面程序中使用。';return;}
   const s=await api.hunyuan_status();if(s.folder)folderText.textContent=s.folder;
   status.textContent=s.error||('模型：'+(s.has_model?'✓ 已找到 '+s.model:'✗ 未找到')+'　　运行工具：'+(s.has_server?'✓ 已找到':'✗ 未找到 llama\llama-server.exe'));
-  if(s.available){hunyuanCheck=Promise.resolve(true);document.querySelectorAll('.engine-select option[value=local-hunyuan]').forEach(o=>{o.disabled=false;o.textContent='混元（本地，更准）';});document.querySelectorAll('.engine-install').forEach(b=>{b.hidden=true;});if(announce){toast('混元已就绪，可以在“引擎”里选择');dialog.close();}}
+  if(s.available){localEnginesCheck=null;document.querySelectorAll('.engine-select option[value=local-hunyuan]').forEach(o=>{o.disabled=false;o.textContent='混元 1.8B（本地）';});document.querySelectorAll('.engine-install').forEach(b=>{b.hidden=true;});if(announce){toast('混元已就绪，可以在“引擎”里选择');dialog.close();}}
   else if(announce)toast('还没找到完整的混元组件，请按步骤放好后再检测');
  }
  dialog.append(head,form,actions);dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();refresh(false);
@@ -192,7 +196,7 @@ function translatorPair(body,label,sourceValue,textValue,translatedFrom='',place
  const engineChoice=placeholders?proseEngineSelect(label):null;
  const translate=btn('中文 → 英文','翻译 '+label,async()=>{
   const original=source.value,previousEnglish=english.value;if(!original.trim()){toast('请先填写中文');return;}if(!native||!window.pywebview.api.translate){status.textContent='先设置翻译接口，或复制翻译请求给助手。';return;}
-  const engine=engineChoice&&engineChoice.select.value!=='default'?engineChoice.select.value:null;const task=pair.requests.start();if(!task)return;status.textContent=engine==='local-hunyuan'?'混元翻译中…（首次使用需先启动，约 10 秒）':'正在翻译…';
+  const engine=engineChoice&&engineChoice.select.value!=='default'?engineChoice.select.value:null;const task=pair.requests.start();if(!task)return;status.textContent=engine==='local-hunyuan'?'混元翻译中…（首次使用需先启动，约 10 秒）':engine==='local-qwen3'?'Qwen3-4B 翻译中…（首次使用需先启动，约 10 秒）':'正在翻译…';
   try{
    const result=await window.pywebview.api.translate(original,task.id,engine);if(!source.isConnected||!pair.requests.accepts(task))return;if(result.cancelled){status.textContent='已停止请求。';return;}if(result.error)throw Error(result.error);
    returnedSource=original;returnedEnglish=previousEnglish;returnedText.value=result.text||result.raw||'';returned.hidden=false;
@@ -226,7 +230,7 @@ function translatorPair(body,label,sourceValue,textValue,translatedFrom='',place
  if(engineChoice)controls.append(engineChoice.wrap);
  controls.append(translate,reverse,btn('复制翻译请求','复制翻译请求 '+label,()=>copyTranslationRequest(source.value)),status);wrap.append(controls,diagnostics);
  pair.requests=llmRequestControls(controls,status);pair.requests.track(translate);pair.requests.track(reverse);wrap.append(returned);
- if(placeholders)addPolishControls(wrap,controls,pair,label,side,status);
+ if(placeholders)addPolishControls(wrap,controls,pair,label,side,status,engineChoice);
  if(placeholders){const insert=el('div','language-actions role-insert');insert.append(el('span','muted','插入角色：'));for(const alias of [...new Set(['A','B',...(scheme().characters||[]).map(c=>c.alias)])])insert.append(btn('{{'+alias+'}}','插入角色 '+alias,()=>{const start=source.selectionStart,end=source.selectionEnd;source.setRangeText('{{'+alias+'}}',start,end,'end');source.focus();source.dispatchEvent(new Event('input'));}));wrap.insertBefore(insert,row);}
  const updateStatus=()=>{status.textContent=source.value.trim()?(english.value.trim()?(pair.translatedFrom===source.value?'英文对应当前原文':'中文已修改，请更新英文'):'待翻译，可先保存中文草稿'):'可直接填写英文';diagnostics.replaceChildren(...(placeholders?Blocks.proseWarnings(english.value,scheme().characters,source.value):[]).map(w=>el('div','warning',w)));};source.addEventListener('input',updateStatus);english.addEventListener('input',()=>{pair.translatedFrom=source.value;updateStatus();});updateStatus();body.append(wrap);return pair;
 }
@@ -237,33 +241,27 @@ function editCharacters(){let list,auto,autoIdentity;const rows=[];
   const identityLabel=el('label','check-label');autoIdentity=el('input');autoIdentity.type='checkbox';autoIdentity.checked=scheme().autoIdentity!==false;identityLabel.append(autoIdentity,el('span','','自动添加被引用角色的身份标签（同词去重）'));body.append(identityLabel);
   const autoLabel=el('label','check-label'),check=el('input');check.type='checkbox';check.checked=scheme().autoIntroduce!==false;auto=check;autoLabel.append(check,el('span','','自动补充被引用角色的外貌介绍'));body.append(autoLabel);list=el('div','character-editor');body.append(list);
   function addRow(c){const card=el('div','character-definition'),top=el('div','form-row');const alias=field(top,'代号',c.alias),name=field(top,'输出姓名',c.name);alias.maxLength=16;name.placeholder='例如 Nagasaki Soyo';card.append(top);
-   const preset=selectField(card,'从常用角色填入',[['','手动填写']],'');
-   const groups=new Set(['MyGO!!!!!','Ave Mujica',...knownCharacters.map(p=>p.group)]);
-   for(const label of groups){
-     const group=document.createElement('optgroup');group.label=label;
-     knownCharacters.forEach((p,i)=>{if(p.group===label)group.append(new Option(p.review ? p.label+' · '+p.review : p.label,String(i)));});
-     preset.append(group);
-   }
+   const roleBlocks=scheme().blocks.filter(x=>x.role==='角色'&&x.kind!=='prose');
+   const fromBlock=selectField(card,'从本方案角色块填入',[['',roleBlocks.length?'不关联（手动填写）':'本方案没有角色标签块'],...roleBlocks.map(x=>[x.id,x.name+' · '+x.positive.filter(t=>t.enabled).length+' 个词'])],roleBlocks.some(x=>x.id===c.blockId)?c.blockId:'');fromBlock.disabled=!roleBlocks.length;
+   const blockNote=el('p','muted link-note');card.append(blockNote);
    const identity=field(card,'固定身份标签（英文，逗号分隔）',c.identityTags||'');identity.placeholder='例如 nagasaki soyo, bang dream!';
    const gender=selectField(card,'性别（用于译文检查）',[['unknown','未指定'],['female','女性'],['male','男性'],['other','其他']],c.gender||'unknown');
    const pair=translatorPair(card,'外貌描述',c.sourceDescription||'',c.description||'',c.translatedFrom||'',false);
-   const note=el('p','muted','常用角色会一次填入完整姓名、身份标签和已校对的英文外貌。外貌只有主动点击翻译时才会重译；原创角色可不填身份标签。文字组装不等于区域绑定或锁脸。');card.append(note);
-   // 关联本方案的“角色”标签块：该块的词归到这个角色名下输出，原块不再单独输出；不再另加身份标签和外貌介绍。
-   const roleBlocks=scheme().blocks.filter(x=>x.role==='角色'&&x.kind!=='prose');
-   const fromBlock=selectField(card,'从本方案角色块填入',[['',roleBlocks.length?'不关联（手动填写）':'本方案没有角色标签块'],...roleBlocks.map(x=>[x.id,x.name+' · '+x.positive.filter(t=>t.enabled).length+' 个词'])],roleBlocks.some(x=>x.id===c.blockId)?c.blockId:'');fromBlock.disabled=!roleBlocks.length;
-   const blockNote=el('p','muted link-note');preset.closest('label').after(fromBlock.closest('label'),blockNote);
    const applyLink=fill=>{const src=roleBlocks.find(x=>x.id===fromBlock.value),on=!!src;
-    for(const f of [identity,pair.source,pair.english])f.disabled=on;preset.disabled=on;card.classList.toggle('linked-character',on);
+    for(const f of [identity,pair.source,pair.english])f.disabled=on;card.classList.toggle('linked-character',on);
     if(!on){blockNote.hidden=true;return;}
     const tags=[...new Set(src.positive.filter(t=>t.enabled).map(t=>t.text.replace(/_/g,' ').trim()).filter(Boolean))];
-    const hit=knownCharacters.find(k=>{const own=Blocks.identityTokens(k)[0];return own&&tags.some(t=>t.toLowerCase()===own.toLowerCase());});
+    const enabledTags=new Set(tags.map(t=>t.toLowerCase()));
+    const candidates=knownCharacters.filter(k=>{
+      const first=Blocks.identityTokens(k)[0];return first && enabledTags.has(first.toLowerCase());
+    });
+    const hit=candidates.find(k=>k.label===src.name) || candidates
+      .filter(k=>Blocks.identityTokens(k).every(t=>enabledTags.has(t.toLowerCase())))
+      .sort((a,b)=>Blocks.identityTokens(b).length-Blocks.identityTokens(a).length)[0] || candidates[0];
     if(fill){if(tags[0])name.value=hit?hit.name:tags[0].replace(/\b[a-z]/g,ch=>ch.toUpperCase());if(hit)gender.value=hit.gender;identity.value='';pair.source.value='';pair.english.value='';pair.english.dispatchEvent(new Event('input'));}
     blockNote.textContent='已关联角色块“'+src.name+'”：它的 '+tags.length+' 个词会整理成单独一段“'+(name.value||'姓名')+': ……”输出，不再混进上面的标签串；不另加身份标签和外貌介绍。改外貌请直接编辑这个角色块。';blockNote.hidden=false;};
    fromBlock.onchange=()=>applyLink(true);
-   preset.onchange=()=>{if(preset.value==='')return;const p=knownCharacters[Number(preset.value)];name.value=p.name;identity.value=p.identityTags;gender.value=p.gender;pair.source.value=p.sourceDescription;pair.english.value=p.description;pair.english.dispatchEvent(new Event('input'));};
-   const syncChoice=()=>{const i=knownCharacters.findIndex(p=>p.name===name.value&&p.identityTags===identity.value&&p.gender===gender.value&&p.sourceDescription===pair.source.value&&p.description===pair.english.value);preset.value=i<0?'':String(i);};
-   for(const input of [name,identity,gender,pair.source,pair.english])input.addEventListener('input',syncChoice);
-   syncChoice();applyLink(false);
+   applyLink(false);
    const row={alias,name,identity,gender,pair,fromBlock,removed:false};rows.push(row);card.append(btn('移除定义','移除角色定义 '+c.alias,()=>{row.removed=true;card.remove();}));list.append(card);
   }
   const existing=scheme().characters||[];for(const c of existing.length?existing:[{alias:'A',name:'',description:''},{alias:'B',name:'',description:''}])addRow(c);
